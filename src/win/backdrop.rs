@@ -40,8 +40,9 @@ struct Store {
     tiles: Vec<Picture>,
     stamp: Option<Instant>,
     refreshing: bool,
+    pending: bool,
 }
-static STORE: Mutex<Store> = Mutex::new(Store { full: None, full_until: None, tiles: Vec::new(), stamp: None, refreshing: false });
+static STORE: Mutex<Store> = Mutex::new(Store { full: None, full_until: None, tiles: Vec::new(), stamp: None, refreshing: false, pending: false });
 static PRETEND: Mutex<Option<Pixels>> = Mutex::new(None);
 static TAKEN: AtomicU32 = AtomicU32::new(0);
 const FRESH: Duration = Duration::from_secs(20);
@@ -137,12 +138,19 @@ fn spots() -> Vec<RECT> {
     TRACKED.with(|t| t.borrow().iter().map(|h| wide(sys::rect(*h))).collect())
 }
 fn accept(next: Option<Picture>, spots: &[RECT]) {
-    let mut s = STORE.lock().unwrap();
-    s.refreshing = false;
-    let Some(next) = next else { return };
-    s.tiles = spots.iter().filter_map(|r| next.cut(*r)).collect();
-    s.stamp = Some(Instant::now());
-    s.full = s.full_until.is_some_and(|t| t > Instant::now()).then_some(next);
+    let again;
+    {
+        let mut s = STORE.lock().unwrap();
+        s.refreshing = false;
+        let Some(next) = next else { return };
+        s.tiles = spots.iter().filter_map(|r| next.cut(*r)).collect();
+        s.stamp = Some(Instant::now());
+        s.full = s.full_until.is_some_and(|t| t > Instant::now()).then_some(next);
+        again = std::mem::take(&mut s.pending);
+    }
+    if again {
+        refresh();
+    }
 }
 /// Miniaturen, deren Stelle im Speicher bleiben soll
 pub fn track(h: HWND) {
@@ -156,6 +164,7 @@ pub fn refresh() {
     {
         let mut s = STORE.lock().unwrap();
         if s.refreshing {
+            s.pending = true;
             return;
         }
         s.refreshing = true;

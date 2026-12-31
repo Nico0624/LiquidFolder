@@ -3,7 +3,7 @@
 use super::look::{Tween, look, now};
 use super::menu::tip;
 use crate::core::spring::ease;
-use crate::win::gfx::{Align, CLEAR, Canvas, Font, Paint, Rect, Rgba, Shape, Surface, Text, WHITE};
+use crate::win::gfx::{Align, BLACK, CLEAR, Canvas, Font, Paint, Rect, Rgba, Shape, Surface, Text, WHITE};
 use crate::win::access::{self, Deed, Part, Role, Source};
 use crate::win::{run, sys};
 use std::cell::{Cell, RefCell};
@@ -706,6 +706,8 @@ pub struct Ui<'a> {
 pub enum Skin {
     Plain,
     Reset,
+    /// Hervorgehobene Hauptaktion in der Akzentfarbe
+    Primary,
 }
 impl Ui<'_> {
     pub fn live(&self) -> bool {
@@ -911,11 +913,25 @@ impl Ui<'_> {
             _ => 1.,
         };
         self.c.layer(r, None, opacity, None, || {
-            // Rücksetzen warnt mit roter Schrift, passend zur Helligkeit der Fläche.
-            let ink = if skin == Skin::Reset && !l.contrast { Rgba::argb(if l.ink.g > 128 { 0xFFFF8F86 } else { 0xFFB3261E }) } else { l.ink };
-            self.c.border(r, 10., 1., &l.control.into(), &l.line.into());
-            self.sheen(id, r.inset(1.), 10., 0.5);
-            self.label(label, Font::ui(12.), r, Align::Center, ink);
+            if skin == Skin::Primary && !l.contrast {
+                // Hauptaktion: Fläche in der Akzentfarbe mit leichtem Verlauf, Text kontrastreich darauf.
+                let accent = l.accent;
+                let lum = 0.299 * accent.r as f64 + 0.587 * accent.g as f64 + 0.114 * accent.b as f64;
+                let text = if lum > 170. { BLACK } else { WHITE };
+                let top = accent.mix(WHITE, 0.18);
+                let bottom = accent.mix(BLACK, 0.08);
+                let fill = Paint::linear((0., 0.), (0., 1.), &[(0., top), (1., bottom)]);
+                self.c.fill(r, 10., &fill);
+                self.c.stroke(r.inset(0.5), 10., 1., &accent.mix(BLACK, 0.22).into());
+                self.sheen(id, r.inset(1.), 10., 0.28);
+                self.label(label, Font::ui(12.).weight(600), r, Align::Center, text);
+            } else {
+                // Rücksetzen warnt mit roter Schrift, passend zur Helligkeit der Fläche.
+                let ink = if skin == Skin::Reset && !l.contrast { Rgba::argb(if l.ink.g > 128 { 0xFFFF8F86 } else { 0xFFB3261E }) } else { l.ink };
+                self.c.border(r, 10., 1., &l.control.into(), &l.line.into());
+                self.sheen(id, r.inset(1.), 10., 0.5);
+                self.label(label, Font::ui(12.), r, Align::Center, ink);
+            }
         });
         if enabled {
             self.click(id, r, hint, act);

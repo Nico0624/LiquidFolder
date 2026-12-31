@@ -175,6 +175,8 @@ fn settings(w: &mut Writer, s: &BubbleSettings) {
     w.double("TileSize", s.tile_size);
     w.flag("DesktopIntegration", s.desktop_integration);
     w.flag("MoveDesktopShortcuts", s.move_desktop_shortcuts);
+    w.flag("AnchorShortcuts", s.anchor_shortcuts);
+    w.flag("AutostartAsked", s.autostart_asked);
     w.int("ExtraPages", s.extra_pages as i64);
     w.flag("LinkFolder", s.link_folder);
     if let Some(f) = &s.folder_style {
@@ -352,6 +354,8 @@ fn read_settings(r: &Reader) -> Res<BubbleSettings> {
     r.double("TileSize", &mut s.tile_size)?;
     r.flag("DesktopIntegration", &mut s.desktop_integration)?;
     r.flag("MoveDesktopShortcuts", &mut s.move_desktop_shortcuts)?;
+    r.flag("AnchorShortcuts", &mut s.anchor_shortcuts)?;
+    r.flag("AutostartAsked", &mut s.autostart_asked)?;
     r.int("ExtraPages", &mut s.extra_pages)?;
     // Dateien aus der Zeit vor der Verbindung bleiben, wie sie sind: getrennt, der Ordner folgt der Bubble.
     r.flag("LinkFolder", &mut s.link_folder)?;

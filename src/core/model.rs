@@ -105,6 +105,11 @@ pub struct BubbleSettings {
     pub tile_size: f64,
     pub desktop_integration: bool,
     pub move_desktop_shortcuts: bool,
+    /// Jede Bubble bekommt eine unsichtbare Anker-Verknüpfung auf dem Desktop,
+    /// damit Windows sie beim automatischen Anordnen mitnimmt.
+    pub anchor_shortcuts: bool,
+    /// Wurde beim ersten Start nach dem Autostart gefragt?
+    pub autostart_asked: bool,
     /// Seiten nach der ersten, die neue Einträge füllen dürfen
     pub extra_pages: i32,
     /// Bubble und Ordner sind verbunden: Jede Änderung an einem gilt für beide.
@@ -175,6 +180,8 @@ impl Default for BubbleSettings {
             tile_size: USUAL_TILE,
             desktop_integration: true,
             move_desktop_shortcuts: true,
+            anchor_shortcuts: false,
+            autostart_asked: false,
             extra_pages: 3,
             link_folder: false,
             folder_style: None,
@@ -308,6 +315,9 @@ impl BubbleGroup {
     }
     pub fn entry(&self, id: Guid) -> Option<&AppEntry> {
         self.items.iter().find(|e| e.id == id)
+    }
+    pub fn entry_mut(&mut self, id: Guid) -> Option<&mut AppEntry> {
+        self.items.iter_mut().find(|e| e.id == id)
     }
 }
 

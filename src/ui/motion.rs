@@ -27,6 +27,8 @@ pub fn active() -> bool {
 }
 
 pub struct Track {
+    /// Platz im Ordner, für die Beschriftung unter dem Symbol
+    pub index: usize,
     pub icon: Rc<Icon>,
     mini: Rect,
     last: Rect,
@@ -107,7 +109,7 @@ impl Motion {
                 let aspect = icon.aspect();
                 // Was der Ordner gerade nicht zeigt, wächst mit dem Glas mit und blendet dabei aus.
                 let last = r.unwrap_or_else(|| Grid { pad: grid.pad * 3., border: grid.border, inset: grid.inset * 3. }.cell(to, i));
-                Track { mini: if i < 9 { fit(grid.cell(from, i), aspect) } else { point(from) }, last: fit(last, aspect), in_miniature: i < 9, only_miniature: r.is_none(), delay: 0., icon }
+                Track { index: i, mini: if i < 9 { fit(grid.cell(from, i), aspect) } else { point(from) }, last: fit(last, aspect), in_miniature: i < 9, only_miniature: r.is_none(), delay: 0., icon }
             })
             .collect();
         // Die nächsten Symbole starten zuerst; so faltet sich das Raster von der Miniatur aus auf.

@@ -8,7 +8,7 @@ use crate::core::model::{SIZES, TILES};
 use crate::core::spring::ease;
 use crate::core::{BubbleSettings, Part, geometry, pages};
 use crate::win::access::Role;
-use crate::win::gfx::{Align, BLACK, Canvas, Font, Pixels, Rect, Rgba, WHITE};
+use crate::win::gfx::{Align, BLACK, Canvas, Font, Paint, Pixels, Rect, Rgba, WHITE};
 use crate::win::{backdrop, glass, wallpaper};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -159,9 +159,20 @@ impl Stage {
         let back = |r: Rect| Rect::new(r.x / k, r.y / k, r.width / k, r.height / k);
         let at = Layout::new(show.settings, area.width, full);
         u.c.moved(0., (shift * k).round() / k, || {
-            match self.picture() {
+            match self.picture().filter(|p| !too_dark(p)) {
                 Some(p) => u.c.image(&p, back(Rect::new(0., 0., p.width as f64, p.height as f64)), 1.),
-                None => u.c.fill(all, 0., &l.surface.mix(l.ink, if l.contrast { 0. } else { 0.06 }).into()),
+                None => {
+                    // Kein lesbares Hintergrundbild (z. B. dynamisches Wallpaper): weicher Verlauf in Themenfarben
+                    // statt einer harten schwarzen Fläche.
+                    let (base, hi, lo) = if l.dark {
+                        (Rgba::parse("#20242C"), Rgba::parse("#2E3542"), Rgba::parse("#14181E"))
+                    } else {
+                        (Rgba::parse("#EEF3FB"), Rgba::parse("#FAFCFF"), Rgba::parse("#DCE6F7"))
+                    };
+                    let tint = l.accent.mix(lo, 0.86);
+                    let paint = Paint::linear((0., 0.), (1., 1.), &[(0., hi), (0.55, base), (1., tint)]);
+                    u.c.fill(all, 0., &paint);
+                }
             }
             self.bubble(u.c, snap(at.bubble), k, at.scales.0, show);
             self.folder(u.c, snap(at.folder), k, at.scales.1, show);
@@ -262,6 +273,16 @@ impl Stage {
             })
         });
     }
+}
+/// Ist das Bild (fast) komplett schwarz? Dann taugt es nicht als Bühnenhintergrund.
+fn too_dark(p: &Pixels) -> bool {
+    let mut sum = 0.;
+    let mut n = 0.;
+    for v in p.data.chunks_exact(4).step_by(53) {
+        sum += 0.299 * v[2] as f64 + 0.587 * v[1] as f64 + 0.114 * v[0] as f64;
+        n += 1.;
+    }
+    n == 0. || sum / n < 16.
 }
 /// Schwarz oder Weiß, je nachdem, was sich auf der Farbe besser liest
 pub fn on(c: Rgba) -> Rgba {

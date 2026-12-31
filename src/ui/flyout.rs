@@ -7,13 +7,14 @@ use crate::app::app;
 use crate::core::loc::t;
 use crate::core::pages::{self, Pull};
 use crate::core::spring::ease;
+use crate::core::targets;
 use crate::core::{AppEntry, Guid, Part as Glass, Spring, geometry};
 use crate::win::access::{self, Deed, Id, Role, Source};
 use crate::win::backdrop;
 use crate::win::drag::{self, DropZone};
-use crate::win::gfx::{BLACK, Canvas, Icon, Pixels, Rect, Surface, WHITE};
+use crate::win::gfx::{Align, BLACK, Canvas, Icon, Pixels, Rect, Surface, WHITE, label_font};
 use crate::win::run::{self, Window};
-use crate::win::{glass, mouse, shell, sys};
+use crate::win::{glass, mouse, shell, shellmenu, sys};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -25,6 +26,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const EDGE: f64 = 23.;
+/// Platz unter dem Symbol für den ursprünglichen Namen der Verknüpfung.
+const LABEL_H: f64 = 30.;
 /// So nah am Seitenrand blättert ein getragenes Symbol nach dieser Zeit weiter.
 const NEAR: f64 = 30.;
 const EDGE_HOLD: f64 = 650.;
@@ -443,6 +446,28 @@ impl Flyout {
                 c.icon(&track.icon, dip(*r), *opacity);
             }
             let l = self.layout.get();
+            // Namen erscheinen schon während des Aufklappens, nicht erst nach der Bewegung.
+            if m.opening() {
+                let alpha = ((f.p - 0.08) / 0.32).clamp(0., 1.);
+                if alpha > 0.01 {
+                    let ink = look().ink.fade(alpha);
+                    let tiles = self.tiles.borrow();
+                    for (track, (r, _)) in m.tracks.iter().zip(&f.icons) {
+                        if self.page_of(track.index) != self.page.get() {
+                            continue;
+                        }
+                        let Some(t) = tiles.get(track.index) else { continue };
+                        let name = t.entry.name.as_str();
+                        if name.is_empty() {
+                            continue;
+                        }
+                        let ir = dip(*r);
+                        let gap = ((l.step - LABEL_H - l.icon) / 2.).max(2.);
+                        let lr = Rect::new(ir.center().0 - (l.step - 4.) / 2., ir.bottom() + gap, l.step - 4., LABEL_H - 2.);
+                        c.label(name, label_font(name, 12.), lr, Align::Center, ink);
+                    }
+                }
+            }
             let dots = ((f.p - 0.75) / 0.25).clamp(0., 1.);
             if l.pages > 1 && dots > 0. {
                 c.layer(r, None, dots, None, || c.moved(r.x, r.y, || draw_dots(c, r.width, r.height, radius, foot(l.step, l.icon), l.pages, self.page.get() as f64, self.bright.get())));
@@ -585,7 +610,7 @@ impl Flyout {
         let pages = pages::count(count, per_page);
         // Alle Reihen stehen immer, auch leer: Der Ordner ändert seine Größe nicht mit dem Inhalt.
         let view = (most as f64 * step).min(limit);
-        self.layout.set(Layout { width: px(width), height: px(view + 2. * EDGE), columns, step, icon: px((s.tile_size * 72. / 116.).min(112.)), view, per_page, pages });
+        self.layout.set(Layout { width: px(width), height: px(view + 2. * EDGE), columns, step, icon: px((s.tile_size * 58. / 116.).min(96.)), view, per_page, pages });
         if self.page.get() >= pages {
             self.page.set(pages - 1);
             self.slide.set(Slide::Still);
@@ -648,8 +673,10 @@ impl Flyout {
     }
     pub fn icon_rect(&self, i: usize) -> Rect {
         let (t, l, k) = (self.tile_rect(i), self.layout.get(), self.scale.get());
-        let gap = ((l.step - l.icon) / 2. * k).round_ties_even() / k;
-        Rect::new(t.x + gap, t.y + gap, l.icon, l.icon)
+        let area = Rect::new(t.x, t.y, t.width, (t.height - LABEL_H).max(1.));
+        let gap = ((area.width - l.icon) / 2. * k).round_ties_even() / k;
+        let top = ((area.height - l.icon) / 2. * k).round_ties_even() / k;
+        Rect::new(area.x + gap, area.y + top, l.icon, l.icon)
     }
     fn view(&self) -> Rect {
         let l = self.layout.get();
@@ -901,8 +928,15 @@ impl Flyout {
             self.draw_focus(c, r);
         }
         let lit = t.lit.value();
+        let look_ref = look();
         if lit > 0. {
-            c.fill(r, 16., &SHADE.fade(lit).into());
+            if look_ref.contrast {
+                c.fill(r, 16., &SHADE.fade(lit).into());
+            } else {
+                let (fill, edge) = if look_ref.dark { (WHITE.fade(0.12 * lit), WHITE.fade(0.26 * lit)) } else { (WHITE.fade(0.45 * lit), WHITE.fade(0.9 * lit)) };
+                c.fill(r.inset(2.), 14., &fill.into());
+                c.stroke(r.inset(2.), 14., 1., &edge.into());
+            }
         }
         let Some(icon) = &t.icon else { return };
         let (cx, cy) = r.center();
@@ -920,11 +954,21 @@ impl Flyout {
             angle = wiggle(i, now() - self.sorting_since.get());
         }
         let at = fit(self.icon_rect(i), icon.aspect());
+        let ink = look_ref.ink;
+        let name = t.entry.name.as_str();
+        let draw = || {
+            c.icon(icon, at, 1.);
+            if !name.is_empty() {
+                let lr = Rect::new(r.x + 2., r.bottom() - LABEL_H, r.width - 4., LABEL_H - 2.);
+                let font = label_font(name, 12.);
+                c.label(name, font, lr, Align::Center, ink);
+            }
+        };
         let still = size == 1. && angle == 0. && dx == 0. && dy == 0.;
         if still {
-            return c.icon(icon, at, 1.);
+            return draw();
         }
-        c.moved(dx, dy, || c.scaled(size, size, cx, cy, || c.turned(angle, cx, cy, || c.icon(icon, at, 1.))));
+        c.moved(dx, dy, || c.scaled(size, size, cx, cy, || c.turned(angle, cx, cy, draw)));
     }
     fn moving(&self) -> bool {
         let end = GLIDE.settle_time();
@@ -1143,6 +1187,43 @@ impl Flyout {
         if !self.closed.get() && !self.is_active() && !self.busy.get() {
             self.close();
         }
+    }
+    /// Öffnet das echte Windows-Dateimenü für einen Eintrag; liefert false, wenn die Shell es nicht anbietet.
+    fn show_native_menu(self: &Rc<Self>, i: usize, at: (f64, f64)) -> bool {
+        let Some(entry) = self.tiles.borrow().get(i).map(|t| t.entry.clone()) else { return false };
+        let Ok(path) = app().shortcuts.resolve(&entry.target) else { return false };
+        let b = self.bounds();
+        let k = self.scale.get();
+        let (x, y) = ((b.x + at.0 * k).round_ties_even() as i32, (b.y + at.1 * k).round_ties_even() as i32);
+        self.cancel_press();
+        tip::hide();
+        self.busy.set(true);
+        let choice = shellmenu::show(self.hwnd(), &path, x, y);
+        self.busy.set(false);
+        let Some(choice) = choice else { return false };
+        // Umbenennen/Löschen darf die intern verwaltete .lnk-Datei nicht zerstören.
+        if targets::is_managed(&entry.target) {
+            match choice.verb.as_str() {
+                "rename" => {
+                    let owner = self.hwnd();
+                    app().rename_entry(self.group, entry.id, owner);
+                    self.refresh();
+                    return true;
+                }
+                "delete" => {
+                    app().delete_entry(self.group, entry.id);
+                    self.refresh();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if choice.invoked {
+            app().changed(false);
+            self.refresh();
+            self.watch_clicks();
+        }
+        true
     }
     fn step_focus(self: &Rc<Self>, by: isize) {
         let n = self.tiles.borrow().len() as isize;
@@ -1365,6 +1446,9 @@ impl Window for Flyout {
         if self.folding.get() && !matches!(message, WM_ACTIVATE | WM_NCDESTROY) {
             return None;
         }
+        if let Some(result) = shellmenu::handle(h, message, wp, lp) {
+            return Some(result);
+        }
         match message {
             WM_SETCURSOR => {
                 let (x, y) = self.point();
@@ -1480,14 +1564,31 @@ impl Window for Flyout {
                 self.wheeled(if message == WM_MOUSEWHEEL { -notches } else { notches });
             }
             WM_RBUTTONUP => {
-                let (x, y) = self.sent(lp);
-                self.show_menu(self.hit(x, y), None);
+                let at = self.sent(lp);
+                let part = self.hit(at.0, at.1);
+                if let Part::Tile(i) = part {
+                    // Shift + Rechtsklick öffnet weiterhin das eigene Ordner-Menü.
+                    if sys::key(VK_SHIFT) {
+                        self.show_menu(part, None);
+                    } else if !self.show_native_menu(i, at) {
+                        self.show_menu(part, None);
+                    }
+                } else {
+                    self.show_menu(part, None);
+                }
             }
             WM_CONTEXTMENU if lp.0 == -1 => {
                 let i = self.focus.get().min(self.tiles.borrow().len().saturating_sub(1));
                 let (r, b, k) = (self.tile_rect(i), self.bounds(), self.scale.get());
+                let screen = (b.x + r.center().0 * k, b.y + r.center().1 * k);
                 let part = if self.tiles.borrow().is_empty() { Part::Glass } else { Part::Tile(i) };
-                self.show_menu(part, Some((b.x + r.center().0 * k, b.y + r.center().1 * k)));
+                if let Part::Tile(idx) = part {
+                    if !self.show_native_menu(idx, r.center()) {
+                        self.show_menu(part, Some(screen));
+                    }
+                } else {
+                    self.show_menu(part, Some(screen));
+                }
             }
             WM_KEYDOWN => {
                 let columns = self.layout.get().columns as isize;
@@ -1495,6 +1596,17 @@ impl Window for Flyout {
                     VK_ESCAPE if self.sorting.get() => self.stop_sorting(),
                     VK_ESCAPE => self.close(),
                     VK_TAB => self.step_focus(if sys::key(VK_SHIFT) { -1 } else { 1 }),
+                    VK_APPS => {
+                        let i = self.focus.get().min(self.tiles.borrow().len().saturating_sub(1));
+                        let r = self.tile_rect(i);
+                        if !self.tiles.borrow().is_empty() {
+                            let (b, k) = (self.bounds(), self.scale.get());
+                            let screen = (b.x + r.center().0 * k, b.y + r.center().1 * k);
+                            if !self.show_native_menu(i, r.center()) {
+                                self.show_menu(Part::Tile(i), Some(screen));
+                            }
+                        }
+                    }
                     VK_RIGHT => self.arrow(1),
                     VK_LEFT => self.arrow(-1),
                     VK_DOWN => self.step_focus(columns.max(2)),

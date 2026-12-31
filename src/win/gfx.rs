@@ -225,7 +225,51 @@ pub struct Font {
     pub weight: i32,
 }
 pub const UI: &str = "Segoe UI";
+/// Windows-11-Systemschrift für lateinische Beschriftungen (Fallback: Segoe UI)
+pub const UI_VARIABLE: &str = "Segoe UI Variable Text";
+/// Windows-11-Systemschrift für chinesische Beschriftungen
+pub const UI_CJK: &str = "Microsoft YaHei UI";
 pub const ICONS: &str = "Segoe Fluent Icons";
+
+/// Prüft einmalig, ob eine Schriftfamilie installiert ist.
+pub fn has_family(family: &str) -> bool {
+    GFX.with(|g| unsafe {
+        let mut collection: Option<IDWriteFontCollection> = None;
+        if g.dwrite.GetSystemFontCollection(&mut collection, false).is_err() {
+            return false;
+        }
+        let Some(collection) = collection else { return false };
+        let name = wide(family);
+        let mut index = 0u32;
+        let mut exists = windows::core::BOOL(0);
+        collection.FindFamilyName(PCWSTR(name.as_ptr()), &mut index, &mut exists).is_ok() && exists.as_bool()
+    })
+}
+
+fn contains_cjk(text: &str) -> bool {
+    text.chars().any(|c| {
+        let u = c as u32;
+        matches!(u, 0x2E80..=0x303F | 0x3040..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x20000..=0x2FA1F)
+    })
+}
+
+/// Schrift wie auf dem Windows-11-Desktop: Segoe UI Variable Text für Latein, Microsoft YaHei UI für CJK.
+pub fn label_font(text: &str, size: f64) -> Font {
+    use std::sync::OnceLock;
+    static LATIN: OnceLock<bool> = OnceLock::new();
+    static CJK: OnceLock<bool> = OnceLock::new();
+    if contains_cjk(text) {
+        if *CJK.get_or_init(|| has_family(UI_CJK)) {
+            Font { family: UI_CJK, size, weight: 400 }
+        } else {
+            Font::ui(size)
+        }
+    } else if *LATIN.get_or_init(|| has_family(UI_VARIABLE)) {
+        Font { family: UI_VARIABLE, size, weight: 550 }
+    } else {
+        Font::ui(size).weight(500)
+    }
+}
 impl Font {
     pub const fn ui(size: f64) -> Self {
         Self { family: UI, size, weight: 400 }
@@ -259,7 +303,12 @@ impl Text {
     }
     pub fn build(text: &str, font: Font, max_width: f64, align: Align, wrap: bool, trim: bool) -> Self {
         GFX.with(|g| unsafe {
-            let family = wide(font.family);
+            // Chinesische UI-Texte laufen über Microsoft YaHei UI statt über den DirectWrite-Fallback,
+            // damit sie wie in Windows 11 gesetzt aussehen.
+            static CJK_OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let cjk = contains_cjk(text) && matches!(font.family, UI | UI_VARIABLE) && *CJK_OK.get_or_init(|| has_family(UI_CJK));
+            let family_name = if cjk { UI_CJK } else { font.family };
+            let family = wide(family_name);
             let format = g.dwrite.CreateTextFormat(PCWSTR(family.as_ptr()), None, DWRITE_FONT_WEIGHT(font.weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, font.size as f32, w!("de-de")).expect("Schrift");
             let _ = format.SetWordWrapping(if wrap { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP });
             let _ = format.SetTextAlignment(match align {
@@ -396,7 +445,10 @@ impl Shape {
     }
     /// Buchstabe als Form, Ursprung auf der Grundlinie
     pub fn letter(letter: char, font: Font) -> Option<Self> {
-        Some(Shape(Self::outline(font.family, font.weight, letter, font.size)?.cast().ok()?))
+        // Chinesische Zeichen liegen nicht in Segoe UI; für die Umriss-Schrift auf Microsoft YaHei UI wechseln.
+        let cjk = contains_cjk(&letter.to_string());
+        let family = if cjk && matches!(font.family, UI | UI_VARIABLE) && has_family(UI_CJK) { UI_CJK } else { font.family };
+        Some(Shape(Self::outline(family, font.weight, letter, font.size)?.cast().ok()?))
     }
     /// Umriss eines Symbolzeichens, auf seine Tinte zugeschnitten
     pub fn glyph(glyph: char, size: f64) -> (Self, f64, f64) {

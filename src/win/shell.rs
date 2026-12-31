@@ -79,6 +79,19 @@ pub fn create_link(target: &str, destination: &str) -> Res<()> {
     }
     Ok(())
 }
+/// Anker-Verknüpfung auf dem Desktop: zeigt auf dieses Programm, trägt aber ein unsichtbares Symbol,
+/// damit Windows sie beim automatischen Anordnen mitnimmt, ohne dass ein zweites Icon sichtbar wird.
+pub fn create_anchor(program: &str, destination: &str, icon: &str) -> Res<()> {
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        link.SetPath(&HSTRING::from(program))?;
+        link.SetWorkingDirectory(&HSTRING::from(directory(program).unwrap_or("")))?;
+        link.SetIconLocation(&HSTRING::from(icon), 0)?;
+        let _ = link.SetDescription(&HSTRING::from("DesktopBubbles anchor"));
+        link.cast::<IPersistFile>()?.Save(&HSTRING::from(destination), true)?;
+    }
+    Ok(())
+}
 /// Adresse einer .url-Datei
 pub fn read_url(path: &str) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;

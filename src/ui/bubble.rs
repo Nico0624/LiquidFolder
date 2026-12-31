@@ -231,6 +231,7 @@ impl Bubble {
             (g.x, g.y) = (x, y);
         }
         self.restore_position();
+        app().anchor_bubble_moved(self.group);
     }
     fn still(&self) -> bool {
         self.label.get().done() && self.veil.get().done()

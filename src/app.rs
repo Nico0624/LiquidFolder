@@ -7,7 +7,7 @@ use crate::duplicates::{Duplicates, removal_arguments};
 use crate::infra::manager::{At, ShortcutManager};
 use crate::infra::vault::ShortcutVault;
 use crate::core::icons::Stray;
-use crate::infra::{bundle, files, icons, log, store};
+use crate::infra::{bundle, files, icons, log, startup, store};
 use crate::ui::ask::ask;
 use crate::ui::bubble::Bubble;
 use crate::ui::flyout::Flyout;
@@ -65,6 +65,9 @@ pub struct App {
     recovery_timer: Cell<u64>,
     recovery_attempts: Cell<u32>,
     desktop_timer: Cell<u64>,
+    anchor_timer: Cell<u64>,
+    wallpaper_timer: Cell<u64>,
+    wallpaper_seen: Cell<Option<(u64, u64)>>,
 }
 thread_local! {
     static APP: OnceCell<Rc<App>> = const { OnceCell::new() };
@@ -77,7 +80,7 @@ pub fn running() -> bool {
 }
 /// Pausen in Millisekunden zwischen den Blicken auf den Desktop nach einem Anlass. Explorer nimmt Symbole
 /// verzögert vom Bild, und ein neuer Hintergrund blendet ein; danach ist Ruhe bis zum nächsten Anlass.
-const LOOKS: [f64; 5] = [250., 1000., 3000., 10000., 30000.];
+const LOOKS: [f64; 9] = [120., 260., 520., 900., 1500., 2500., 5000., 10000., 30000.];
 /// Ein neues Desktopbild liegt vor.
 pub fn desktop_seen() {
     if running() && !app().exiting() {
@@ -126,6 +129,9 @@ impl App {
             recovery_timer: Cell::new(0),
             recovery_attempts: Cell::new(0),
             desktop_timer: Cell::new(0),
+            anchor_timer: Cell::new(0),
+            wallpaper_timer: Cell::new(0),
+            wallpaper_seen: Cell::new(None),
         });
         APP.with(|x| {
             let _ = x.set(a.clone());
@@ -285,6 +291,31 @@ impl App {
     /// Der Desktop unter den Bubbles hat sich geändert oder könnte es: ein paar Mal nachsehen.
     pub fn desktop_changed(&self) {
         self.look_at_desktop(0);
+    }
+    fn wallpaper_stamp() -> Option<(u64, u64)> {
+        let themes = combine(&sys::folder(&windows::Win32::UI::Shell::FOLDERID_RoamingAppData), "Microsoft\\Windows\\Themes");
+        let meta = std::fs::metadata(combine(&themes, "TranscodedWallpaper")).ok()?;
+        let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64;
+        Some((meta.len(), mtime))
+    }
+    /// Wacht leichtgewichtig über die Wallpaper-Datei, falls Windows keinen Wechsel meldet.
+    pub fn watch_wallpaper(&self) {
+        run::cancel(self.wallpaper_timer.replace(0));
+        if self.exiting.get() {
+            return;
+        }
+        let stamp = Self::wallpaper_stamp();
+        if self.wallpaper_seen.get().is_some() && self.wallpaper_seen.get() != stamp {
+            self.desktop_changed();
+        }
+        self.wallpaper_seen.set(stamp);
+        self.wallpaper_timer.set(run::after(1200., || {
+            let a = app();
+            a.wallpaper_timer.set(0);
+            if !a.exiting.get() {
+                a.watch_wallpaper();
+            }
+        }));
     }
     fn look_at_desktop(&self, step: usize) {
         run::cancel(self.desktop_timer.replace(0));
@@ -572,6 +603,235 @@ impl App {
         }
         self.changed(true);
     }
+    /// Benennt den Anzeigenamen eines Eintrags um (ohne die verwaltete Verknüpfungsdatei anzufassen).
+    pub fn rename_entry(&self, group: Guid, entry: Guid, owner: HWND) {
+        let state = self.state.borrow();
+        let Some(current) = state.group(group).and_then(|g| g.entry(entry)).map(|e| e.name.clone()) else { return };
+        drop(state);
+        if let Some(name) = ask(Some(owner), &t("Eintrag umbenennen", "Rename entry"), &t("Name", "Name"), &current) {
+            let name = store::clean_name(&name);
+            if !name.is_empty() {
+                if let Some(e) = self.state.borrow_mut().group_mut(group).and_then(|g| g.entry_mut(entry)) {
+                    e.name = name;
+                }
+                self.changed(false);
+            }
+        }
+    }
+    // ---- Anker-Verknüpfungen: Bubbles nehmen wie normale Desktop-Symbole an der automatischen Anordnung teil
+    fn anchor_icon(&self) -> String {
+        let path = combine(&self.data, "anchor.ico");
+        // Immer neu schreiben, damit eine ältere, schwarz dargestellte Variante ersetzt wird.
+        let _ = std::fs::write(&path, transparent_ico());
+        path
+    }
+    /// Unsichtbarer Dateiname aus der Gruppen-ID: nur Nullbreiten-Zeichen, damit weder Symbol noch
+    /// Beschriftung des Ankers auf dem Desktop auffallen. Jede Gruppe bleibt eindeutig zugeordnet.
+    fn anchor_name(group: &BubbleGroup) -> String {
+        const ALPHABET: [char; 4] = ['\u{200B}', '\u{200C}', '\u{200D}', '\u{FEFF}'];
+        let mut out = String::new();
+        for b in group.id.n().bytes() {
+            let v = (b as u8) & 0x0F;
+            out.push(ALPHABET[(v & 3) as usize]);
+            out.push(ALPHABET[((v >> 2) & 3) as usize]);
+        }
+        out.push_str(".lnk");
+        out
+    }
+    fn is_anchor_name(name: &str) -> bool {
+        let lower = name.to_lowercase();
+        let Some(stem) = lower.strip_suffix(".lnk") else { return false };
+        // Alte sichtbare Anker (frühere Version) sowie die neuen unsichtbaren Namen erkennen.
+        if stem.starts_with("desktopbubbles - ") {
+            return true;
+        }
+        !stem.is_empty() && stem.chars().all(|c| matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}'))
+    }
+    fn anchor_path(&self, group: &BubbleGroup) -> String {
+        combine(&desktop::personal_desktop(), &Self::anchor_name(group))
+    }
+    fn anchor_files(&self) -> Vec<std::path::PathBuf> {
+        let desktop = desktop::personal_desktop();
+        let mut out = vec![];
+        if desktop.is_empty() {
+            return out;
+        }
+        if let Ok(entries) = std::fs::read_dir(&desktop) {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if Self::is_anchor_name(&name) {
+                    out.push(e.path());
+                }
+            }
+        }
+        out
+    }
+    fn ensure_anchors(&self) {
+        let desktop = desktop::personal_desktop();
+        if desktop.is_empty() {
+            return;
+        }
+        let groups: Vec<BubbleGroup> = self.state.borrow().groups.clone();
+        let wanted: Vec<String> = groups.iter().map(|g| Self::anchor_name(g).to_lowercase()).collect();
+        let mut touched = false;
+        for path in self.anchor_files() {
+            let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if !wanted.contains(&name) {
+                let _ = std::fs::remove_file(&path);
+                touched = true;
+            }
+        }
+        let icon = self.anchor_icon();
+        let exe = crate::diagnostics::executable();
+        for g in &groups {
+            let path = self.anchor_path(g);
+            if !files::is_file(&path) {
+                if let Err(e) = shell::create_anchor(&exe, &path, &icon) {
+                    log::write(&format!("Anchor shortcut failed: {}", e.message));
+                } else {
+                    touched = true;
+                }
+            }
+        }
+        if touched {
+            Self::notify_desktop();
+        }
+    }
+    fn remove_anchors(&self) {
+        for path in self.anchor_files() {
+            let _ = std::fs::remove_file(&path);
+        }
+        Self::notify_desktop();
+    }
+    /// Explorer das Symbolverzeichnis neu einlesen lassen, damit gelöschte/neue Anker sofort verschwinden bzw. erscheinen.
+    fn notify_desktop() {
+        unsafe {
+            windows::Win32::UI::Shell::SHChangeNotify(
+                windows::Win32::UI::Shell::SHCNE_ASSOCCHANGED,
+                windows::Win32::UI::Shell::SHCNF_IDLIST,
+                None,
+                None,
+            );
+        }
+    }
+    /// Gleicht die Bubble-Positionen an die Anker-Verknüpfungen auf dem Desktop an.
+    fn sync_anchors(&self, move_bubbles: bool) {
+        if !self.state.borrow().settings.anchor_shortcuts || self.exiting.get() {
+            return;
+        }
+        let Some(items) = desktop::items() else { return };
+        let Some((cw, ch)) = desktop::spacing() else { return };
+        let snapshot = self.state.borrow().clone();
+        let mut changed = false;
+        for g in &snapshot.groups {
+            let path = self.anchor_path(g);
+            let Some(spot) = items.iter().find(|s| eq_ic(&s.path, &path)) else { continue };
+            let size = snapshot.settings.size_of(Some(g));
+            let monitor = sys::monitor_at(spot.x as f64, spot.y as f64);
+            let k = sys::monitor_scale(&monitor);
+            let tile = size * k;
+            let x = spot.x as f64 + (cw as f64 - tile) / 2. - 14. * k;
+            let y = spot.y as f64 + (ch as f64 - tile) / 2. - 3. * k;
+            if (g.x - x).abs() > 1. || (g.y - y).abs() > 1. {
+                if let Some(gm) = self.state.borrow_mut().group_mut(g.id) {
+                    (gm.x, gm.y) = (x, y);
+                }
+                changed = true;
+                if move_bubbles && let Some(b) = self.bubble(g.id) {
+                    b.restore_position();
+                }
+            }
+        }
+        if changed {
+            self.request_save();
+        }
+    }
+    fn anchor_poll(&self) {
+        run::cancel(self.anchor_timer.replace(0));
+        if self.exiting.get() || !self.state.borrow().settings.anchor_shortcuts {
+            return;
+        }
+        self.anchor_timer.set(run::after(800., || {
+            let a = app();
+            a.anchor_timer.set(0);
+            if a.exiting.get() {
+                return;
+            }
+            a.sync_anchors(true);
+            a.anchor_poll();
+        }));
+    }
+    /// Schaltet den Anker-Modus um: legt unsichtbare Desktop-Verknüpfungen an oder entfernt sie.
+    pub fn set_anchor_mode(&self, on: bool) {
+        if on {
+            self.ensure_anchors();
+            self.sync_anchors(true);
+            self.anchor_poll();
+        } else {
+            run::cancel(self.anchor_timer.replace(0));
+            self.remove_anchors();
+        }
+        self.request_save();
+    }
+    /// Beim Start: Anker wiederherstellen, falls der Modus aktiv ist.
+    pub fn start_anchors_if_needed(&self) {
+        if self.state.borrow().settings.anchor_shortcuts {
+            self.ensure_anchors();
+            self.sync_anchors(true);
+            self.anchor_poll();
+        }
+    }
+    /// Nach dem Verschieben einer Bubble: den Anker an die neue Stelle setzen.
+    pub fn anchor_bubble_moved(&self, group: Guid) {
+        if !self.state.borrow().settings.anchor_shortcuts {
+            return;
+        }
+        let Some(g) = self.group(group) else { return };
+        let Some((cw, ch)) = desktop::spacing() else { return };
+        let size = self.state.borrow().settings.size_of(Some(&g));
+        let monitor = sys::monitor_at(g.x, g.y);
+        let k = sys::monitor_scale(&monitor);
+        let tile = size * k;
+        let x = (g.x + 14. * k + (tile - cw as f64) / 2.).round();
+        let y = (g.y + 3. * k + (tile - ch as f64) / 2.).round();
+        desktop::place_icons(&[(self.anchor_path(&g), x as i32, y as i32)]);
+    }
+    /// Fragt beim ersten Start einmalig, ob die App mit Windows starten soll.
+    pub fn maybe_ask_autostart(&self) {
+        if self.state.borrow().settings.autostart_asked {
+            return;
+        }
+        let exe = crate::diagnostics::executable();
+        let registered = startup::registered();
+        if startup::matches(registered.as_deref(), &exe, self.portable, &self.data).unwrap_or(false) {
+            self.state.borrow_mut().settings.autostart_asked = true;
+            self.request_save();
+            return;
+        }
+        run::post(|| {
+            let a = app();
+            if a.state.borrow().settings.autostart_asked {
+                return;
+            }
+            let text = t(
+                "Beim Start mit Windows starten?\n\nDesktopBubbles startet dann automatisch im Hintergrund, sobald du dich bei Windows anmeldest. Später jederzeit unter „Einstellungen → Start“ änderbar.",
+                "Start with Windows?\n\nDesktopBubbles will then launch automatically in the background when you sign in to Windows. You can change this later under “Settings → Startup”.",
+            );
+            let title = t("DesktopBubbles · Autostart", "DesktopBubbles · Start with Windows");
+            let yes = sys::ask(&text, &title, false);
+            if yes {
+                let exe = crate::diagnostics::executable();
+                if let Err(e) = startup::set(true, &exe, a.portable, &a.data) {
+                    sys::error(&e);
+                }
+            }
+            a.state.borrow_mut().settings.autostart_asked = true;
+            a.request_save();
+            if let Some(s) = a.settings() {
+                s.refresh_page();
+            }
+        });
+    }
     pub fn delete(&self, group: Guid) {
         self.close_flyout();
         let Some(g) = self.group(group) else { return };
@@ -853,6 +1113,8 @@ impl App {
         run::cancel(self.save_timer.replace(0));
         run::cancel(self.recovery_timer.replace(0));
         run::cancel(self.desktop_timer.replace(0));
+        run::cancel(self.anchor_timer.replace(0));
+        run::cancel(self.wallpaper_timer.replace(0));
         self.duplicates.borrow_mut().take(); // Geparktes nicht gleich wieder einsammeln
         if self.park.replace(false) {
             self.park_shortcuts();
@@ -970,4 +1232,34 @@ fn confirm(out: Rc<Outgoing>, tries: u32) {
     if confirmed {
         out.cleanup();
     }
+}
+
+/// 32×32-Symbol ohne sichtbare Pixel für Anker-Verknüpfungen auf dem Desktop.
+fn transparent_ico() -> Vec<u8> {
+    let (w, h) = (32usize, 32usize);
+    let pixels = (w * h * 4) as u32;
+    let mask = (h * 4) as u32;
+    let mut out = Vec::with_capacity(22 + 40 + (pixels + mask) as usize);
+    out.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
+    out.push(w as u8);
+    out.push(h as u8);
+    out.push(0);
+    out.push(0);
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&(40 + pixels + mask).to_le_bytes());
+    out.extend_from_slice(&22u32.to_le_bytes());
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&(w as i32).to_le_bytes());
+    out.extend_from_slice(&((h * 2) as i32).to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&32u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(pixels + mask).to_le_bytes());
+    out.extend_from_slice(&[0u8; 16]);
+    // XOR-Bild: alle Pixel transparent (Alpha 0). AND-Maske: alle Bits 1, damit auch der
+    // klassische GDI-Pfad (ohne Alpha) das Symbol vollständig unsichtbar lässt.
+    out.resize(out.len() + pixels as usize, 0);
+    out.resize(out.len() + mask as usize, 0xFF);
+    out
 }

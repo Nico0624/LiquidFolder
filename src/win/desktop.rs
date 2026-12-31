@@ -167,6 +167,13 @@ impl View {
         }
     }
 }
+/// Rasterabstand der Desktop-Symbole in Bildpunkten (Breite, Höhe).
+pub fn spacing() -> Option<(i32, i32)> {
+    let view = View::open().ok()?;
+    let mut p = POINT::default();
+    unsafe { view.folder.GetSpacing(&mut p).ok()? };
+    (p.x > 0 && p.y > 0).then_some((p.x, p.y))
+}
 pub fn items() -> Option<Vec<Spot>> {
     match View::open() {
         Ok(v) => Some(v.all().into_iter().map(|(path, _, p)| Spot { path, x: p.x, y: p.y }).collect()),

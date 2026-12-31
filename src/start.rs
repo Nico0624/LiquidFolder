@@ -220,8 +220,15 @@ fn launch(args: &[String], code: &Rc<Cell<i32>>) -> Res<()> {
     } else {
         a.rebuild();
         a.resolve_names();
+        if !visual {
+            a.start_anchors_if_needed();
+            a.watch_wallpaper();
+        }
         if !has("--background") || a.state.borrow().groups.is_empty() {
             a.show_settings();
+        }
+        if !has("--background") {
+            a.maybe_ask_autostart();
         }
         if visual {
             let failed = combine(&data, "preview-failure.txt");

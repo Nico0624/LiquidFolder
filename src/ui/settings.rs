@@ -98,10 +98,10 @@ const ITEM: f64 = 112.;
 /// Zeilen der Karten: Regler und alles andere
 const TALL: f64 = 62.;
 const FLAT: f64 = 52.;
-const TEXT: Font = Font::ui(13.);
-const NOTE: Font = Font::ui(12.);
+const TEXT: Font = Font::ui(13.).weight(600);
+const NOTE: Font = Font::ui(12.).weight(500);
 const BADGE: Font = Font::bold(9.5);
-const USUAL: (f64, f64) = (800., 830.);
+const USUAL: (f64, f64) = (800., 960.);
 pub const LEAST: (f64, f64) = (720., 560.);
 
 pub struct Settings {
@@ -161,6 +161,77 @@ fn restyle(work: impl FnOnce(&mut BubbleSettings)) {
 }
 fn animate() -> bool {
     look::animations(&app().state.borrow().settings)
+}
+/// Setzt die Einstellungen einer Seite auf die Standardwerte des Originals zurück.
+fn restore_defaults(scope: Scope) {
+    let d = BubbleSettings::default();
+    let a = app();
+    {
+        let mut state = a.state.borrow_mut();
+        let s = &mut state.settings;
+        match scope {
+            Scope::Bubble => {
+                s.bubble_color = d.bubble_color.clone();
+                s.miniature_size = d.miniature_size;
+                s.opacity = d.opacity;
+                s.restyle(Part::Bubble, |x| *x = d.style(Part::Bubble));
+                for g in &mut state.groups {
+                    g.show_name = true;
+                    g.size = None;
+                }
+            }
+            Scope::Folder => {
+                s.window_color = d.window_color.clone();
+                s.window_opacity = d.window_opacity;
+                s.frosted_folders = d.frosted_folders;
+                s.frosted_folder_opacity = d.frosted_folder_opacity;
+                s.restyle(Part::Folder, |x| *x = d.style(Part::Folder));
+                s.tile_size = d.tile_size;
+                s.extra_pages = d.extra_pages;
+                s.auto_close_folders = d.auto_close_folders;
+                s.auto_close_seconds = d.auto_close_seconds;
+            }
+            Scope::Window => {
+                s.theme = d.theme.clone();
+                s.app_color = d.app_color.clone();
+                s.app_opacity = d.app_opacity;
+                s.light_mode_color = d.light_mode_color.clone();
+                s.dark_mode_color = d.dark_mode_color.clone();
+                s.light_mode_opacity = d.light_mode_opacity;
+                s.dark_mode_opacity = d.dark_mode_opacity;
+                s.blur = d.blur;
+                s.link_bubble_colors = d.link_bubble_colors;
+            }
+            Scope::Start => {
+                s.desktop_integration = d.desktop_integration;
+                s.move_desktop_shortcuts = d.move_desktop_shortcuts;
+                s.collect_desktop_duplicates = d.collect_desktop_duplicates;
+                s.anchor_shortcuts = d.anchor_shortcuts;
+            }
+            Scope::Data => {
+                let keep = (s.settings_window_width, s.settings_window_height, s.settings_window_left, s.settings_window_top, s.settings_window_version.clone(), s.language.clone());
+                *s = d;
+                s.settings_window_width = keep.0;
+                s.settings_window_height = keep.1;
+                s.settings_window_left = keep.2;
+                s.settings_window_top = keep.3;
+                s.settings_window_version = keep.4;
+                s.language = keep.5;
+                for g in &mut state.groups {
+                    g.show_name = true;
+                    g.size = None;
+                    g.color = None;
+                    g.window_color = None;
+                    g.opacity = None;
+                    g.window_opacity = None;
+                }
+            }
+        }
+    }
+    if matches!(scope, Scope::Start | Scope::Data) && !a.state.borrow().settings.anchor_shortcuts {
+        a.set_anchor_mode(false);
+    }
+    a.apply_settings();
 }
 /// Kürzt einen langen Namen für eine Zeile Text.
 fn shorten(name: &str) -> String {
@@ -1006,13 +1077,13 @@ impl Settings {
             let width = control(&row);
             u.text(&row.title, TEXT, r.x + 16., at, l.ink);
             if !row.note.is_empty() {
-                u.c.text(&note, r.x + 16., at + line + 2., l.muted);
+                u.c.text(&note, r.x + 16., at + line + 2., l.muted.mix(l.ink, 0.25));
                 u.reads(&row.note, Rect::new(r.x + 16., at + line + 2., note.width, note.height));
             }
             match row.kind {
                 Kind::Switch(id, on, set) => u.switch(id, Rect::new(r.x, r.y, r.width - 16., r.height), &row.title, on, true, "", set),
                 Kind::Button(id, label, act) => {
-                    u.button(id, Rect::new(r.right() - 16. - width, r.center().1 - 16., width, 32.), &label, Skin::Plain, true, "", move || run::post(act));
+                    u.button(id, Rect::new(r.right() - 16. - width, r.center().1 - 16., width, 32.), &label, Skin::Primary, true, "", move || run::post(act));
                     u.named(id, &row.title);
                 }
             }
@@ -1045,7 +1116,37 @@ impl Settings {
                     Scope::Start => self.start(u, y, p, &s),
                     Scope::Data => self.data(u, y, p),
                 };
-                used + 24.
+                let scope = self.scope.get();
+                let r = Rect::new(p.x, top + 12. + used + 20., p.width, 64.);
+                self.card(u, r);
+                self.caption_with(
+                    u,
+                    Rect::new(r.x, r.y, r.width - 200., r.height),
+                    &t("Standard wiederherstellen", "Restore defaults"),
+                    &t("Setzt die Werte dieser Seite auf die Vorgaben des Originals zurück.", "Resets this page to the original defaults."),
+                );
+                let label = t("Zurücksetzen", "Restore");
+                let wide = u.measure(&label, NOTE).width + 34.;
+                let hint = t("Diese Seite auf die Standardwerte zurücksetzen", "Reset this page to the default settings");
+                u.button(("standard", scope as usize), Rect::new(r.right() - 16. - wide, r.center().1 - 16., wide, 32.), &label, Skin::Reset, true, &hint, move || {
+                    if sys::ask(&t("Diese Seite auf die Standardwerte zurücksetzen?", "Reset this page to the default settings?"), &t("Standard wiederherstellen", "Restore defaults"), false) {
+                        restore_defaults(scope);
+                        redraw();
+                    }
+                });
+                let mut extra = 64. + 24. + 20.;
+                if scope == Scope::Data {
+                    // Auf der letzten Seite steht die Fußzeile unter dem Zurücksetzen-Knopf.
+                    let l = look();
+                    let cy = r.bottom() + 18.;
+                    let line = u.measure("X", NOTE).height + 3.;
+                    u.c.label("由 Nico 基于 Hendrik4K 的 DesktopBubbles 制作", NOTE, Rect::new(p.x, cy, p.width, line), Align::Center, l.muted.mix(l.ink, 0.2));
+                    let cheer = Font::ui(16.).weight(600);
+                    let tall = u.measure("X", cheer).height + 4.;
+                    u.c.label("支持Nico谢谢喵~(∠ • ω )⌒☆", cheer, Rect::new(p.x, cy + line + 4., p.width, tall), Align::Center, l.accent);
+                    extra += 18. + line + 4. + tall;
+                }
+                used + extra
             });
             self.scroll_bar(u, p);
         });
@@ -1134,7 +1235,7 @@ impl Settings {
         let with = |text: String| format!("{text} {reach}");
 
         let hint = if s.link_bubble_colors { t("Eine Farbe für alle Bubbles. Unter „Fenster“ lässt sich das abschalten.", "One color for all bubbles. This can be turned off under “Window”.") } else { t("Farbe der ausgewählten Bubble", "Color of the selected bubble") };
-        self.swatch(u, COLOR, rows[0].0, &t("Farbe", "Color"), if folder { Tint::Folder } else { Tint::Bubble }, &hint);
+        self.swatch(u, COLOR, rows[0].0, &t("Farbe der Oberfläche", "Settings interface accent color"), if folder { Tint::Folder } else { Tint::Bubble }, &hint);
         // Milchglas gibt es nur am Ordner.
         let mut items = vec![t("Klar", "Clear"), t("Matt", "Matte"), "Liquid".into()];
         if folder {
@@ -1372,6 +1473,11 @@ impl Settings {
         y += self.heading(u, &t("Verknüpfungen", "Shortcuts"), area.x, y);
         let list = vec![
             Row { title: t("Desktop-Originale nach Übernahme entfernen", "Remove desktop originals after adopting them"), note: String::new(), kind: Kind::Switch(("haken", 1), s.move_desktop_shortcuts, simple(|s, on| s.move_desktop_shortcuts = on, |_| app().request_save())) },
+            Row {
+                title: t("Arrange bubbles with desktop icons (anchor shortcuts)", "Arrange bubbles with desktop icons (anchor shortcuts)"),
+                note: t("Places an invisible shortcut on the desktop for each bubble. Windows can then arrange all icons including the bubbles automatically; the bubbles follow their anchors.", "Places an invisible shortcut on the desktop for each bubble. Windows can then arrange all icons including the bubbles automatically; the bubbles follow their anchors."),
+                kind: Kind::Switch(("haken", 3), s.anchor_shortcuts, simple(|s, on| s.anchor_shortcuts = on, |on| app().set_anchor_mode(on))),
+            },
             Row {
                 title: t("Von Updates neu angelegte Verknüpfungen einsammeln", "Collect shortcuts recreated by updates"),
                 note: t("Legt ein Update eine Verknüpfung wieder auf den Desktop, wandert sie zurück in ihre Bubble. Wirkt nur, wenn Originale entfernt werden.", "If an update puts a shortcut back on the desktop, it returns to its bubble. Only works while originals are removed."),
