@@ -17,7 +17,7 @@ use crate::ui::tray::Tray;
 use crate::win::desktop::{self, Platform};
 use crate::win::drag::{self, Outgoing};
 use crate::win::shell::{self, Dialog};
-use crate::win::{backdrop, run, sys};
+use crate::win::{backdrop, net, run, sys};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -94,6 +94,10 @@ pub struct App {
     /// Plätze der Desktop-Symbole vor dem Einschalten von Desktop-Zuordnung oder Anker-Modus.
     icon_layout: RefCell<Option<Vec<Spot>>>,
     desktop_view: RefCell<Option<DesktopView>>,
+    /// Heruntergeladenes und geprüftes Aktualisierungspaket.
+    update_zip: RefCell<Option<String>>,
+    update_busy: Cell<bool>,
+    update_version: RefCell<String>,
 }
 thread_local! {
     static APP: OnceCell<Rc<App>> = const { OnceCell::new() };
@@ -160,6 +164,9 @@ impl App {
             wallpaper_seen: Cell::new(None),
             icon_layout: RefCell::new(None),
             desktop_view: RefCell::new(None),
+            update_zip: RefCell::new(None),
+            update_busy: Cell::new(false),
+            update_version: RefCell::new(String::new()),
         });
         APP.with(|x| {
             let _ = x.set(a.clone());
@@ -1171,6 +1178,80 @@ impl App {
     }
 
     // ---- Ende
+    // ---- Online-Aktualisierung
+    pub fn update_zip(&self) -> Option<String> {
+        self.update_zip.borrow().clone()
+    }
+    pub fn update_busy(&self) -> bool {
+        self.update_busy.get()
+    }
+    pub fn update_version(&self) -> String {
+        self.update_version.borrow().clone()
+    }
+    /// Lädt das Aktualisierungspaket samt Prüfsumme im Hintergrund und prüft es.
+    pub fn begin_update(&self, version: String, tag: String, page: String) {
+        *self.update_version.borrow_mut() = version.clone();
+        if self.update_zip.borrow().is_some() || self.update_busy.get() {
+            return;
+        }
+        let page_ok = page.starts_with(&format!("{REPOSITORY}/"));
+        if !page_ok {
+            return;
+        }
+        self.update_busy.set(true);
+        let dir = combine(&self.data, "updates");
+        let _ = std::fs::create_dir_all(&dir);
+        let zip = combine(&dir, &format!("LiquidFolder-{version}.zip"));
+        let sha = format!("{zip}.sha256");
+        let base = format!("https://github.com/Nico0624/LiquidFolder/releases/download/{tag}");
+        let spawned = std::thread::Builder::new().name("Update".into()).stack_size(256 * 1024).spawn(move || {
+            let ok = net::download(&format!("{base}/LiquidFolder.zip"), &zip, 64 << 20)
+                && net::download(&format!("{base}/LiquidFolder.zip.sha256"), &sha, 4096)
+                && std::fs::read_to_string(&sha).ok().is_some_and(|text| {
+                    let want = text.split_whitespace().next().unwrap_or("").trim().to_ascii_lowercase();
+                    !want.is_empty() && files::hash(&zip).is_ok_and(|got| got.eq_ignore_ascii_case(&want))
+                });
+            run::remote(move || {
+                let a = app();
+                a.update_busy.set(false);
+                if ok {
+                    *a.update_zip.borrow_mut() = Some(zip);
+                    log::write(&format!("Update downloaded and verified: {version}"));
+                } else {
+                    log::write(&format!("Update download failed: {version}"));
+                    let _ = std::fs::remove_file(&zip);
+                }
+            });
+        });
+        if spawned.is_err() {
+            self.update_busy.set(false);
+        }
+    }
+    /// Startet einen kleinen Helfer (Kopie dieser exe), der nach dem Beenden die neue exe einsetzt und neu startet.
+    pub fn install_update(&self) {
+        let Some(zip) = self.update_zip.borrow().clone() else { return };
+        let exe = crate::diagnostics::executable();
+        let dir = combine(&self.data, "updates");
+        let helper = combine(&dir, "LiquidFolder-updater.exe");
+        if std::fs::copy(&exe, &helper).is_err() {
+            sys::error(&Fault::io(t("Das Update konnte nicht vorbereitet werden.", "The update could not be prepared.")));
+            return;
+        }
+        let mut cmd = std::process::Command::new(&helper);
+        cmd.arg("--apply-update").arg(&zip).arg(&exe);
+        for a in std::env::args().skip(1) {
+            cmd.arg(a);
+        }
+        if cmd.spawn().is_err() {
+            sys::error(&Fault::io(t("Das Update konnte nicht gestartet werden.", "The update could not be started.")));
+            return;
+        }
+        log::write(&format!("Update install started: {zip}"));
+        self.flush();
+        self.park.set(false); // Verknüpfungen bleiben in den Bubbles, nicht auf dem Desktop
+        self.exiting.set(true);
+        run::quit();
+    }
     pub fn quit(&self) {
         self.flush();
         if self.dirty.get() && !sys::ask(&t("Änderungen konnten nicht gespeichert werden. Trotzdem beenden?", "Changes could not be saved. Quit anyway?"), "LiquidFolder", true) {

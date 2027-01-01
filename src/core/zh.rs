@@ -308,6 +308,8 @@ pub fn lookup_fmt(en: &str) -> Option<&'static str> {
         "Desktop mode · own bubble window" => Some("桌面模式 · 已附着到桌面"),
         "Drag empty glass to move the folder" => Some("拖动空白处可移动文件夹"),
         "DesktopBubbles {} available" => Some("LiquidFolder {} 可用"),
+        "LiquidFolder {} downloaded · click to install" => Some("LiquidFolder {} 已下载 · 点击安装"),
+        "LiquidFolder {} is downloading …" => Some("LiquidFolder {} 正在下载 …"),
         "Extra pages in the folder: {}" => Some("文件夹附加页数：{}"),
         "Import {} groups and replace the current groups?\nOnly import configurations from a trusted source: entries can start programs.\nThe current configuration is backed up." => Some("导入 {} 个分组并替换当前分组？\n只导入来自可信来源的配置：条目可能启动程序。\n当前配置会被备份。"),
         "Not connected yet" => Some("尚未连接"),

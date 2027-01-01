@@ -135,6 +135,8 @@ pub struct Menu {
     pub checking: Cell<bool>,
     /// Geklickte Release-Seite; geöffnet wird sie, sobald das Menü zu ist.
     pub opened: RefCell<Option<String>>,
+    /// Klick auf die Kopfzeile startet die Installation des heruntergeladenen Updates.
+    pub install: Cell<bool>,
     pub searches: Cell<u32>,
     dance: Letters,
     shake: Letters,
@@ -142,6 +144,13 @@ pub struct Menu {
     logo: Rc<crate::win::gfx::Icon>,
 }
 fn home() -> Line {
+    let a = app();
+    if a.update_zip().is_some() {
+        return Line { text: tr!("LiquidFolder {} heruntergeladen · zum Installieren klicken", "LiquidFolder {} downloaded · click to install", a.update_version()), color: AMBER };
+    }
+    if a.update_busy() {
+        return Line { text: tr!("LiquidFolder {} wird heruntergeladen …", "LiquidFolder {} is downloading …", a.update_version()), color: AMBER };
+    }
     Line { text: format!("LiquidFolder {VERSION}"), color: opaque(look().ink) }
 }
 fn opaque(c: Rgba) -> Rgba {
@@ -165,6 +174,7 @@ impl Menu {
             page: RefCell::default(),
             checking: Cell::new(false),
             opened: RefCell::default(),
+            install: Cell::new(false),
             searches: Cell::new(0),
             dance: Letters::new(Style::Dance),
             shake: Letters::new(Style::Shake),
@@ -296,7 +306,7 @@ impl Menu {
         ASKING.with(|a| *a.borrow_mut() = Some(self.clone()));
         run::after(400., || {
             let _ = std::thread::Builder::new().name("Update".into()).stack_size(256 * 1024).spawn(|| {
-                let found = net::latest();
+                let found = net::latest_full();
                 run::remote(move || {
                     if let Some(m) = ASKING.with(|a| a.borrow_mut().take()) {
                         m.answer(found);
@@ -305,7 +315,7 @@ impl Menu {
             });
         });
     }
-    pub fn answer(self: &Rc<Self>, found: Option<(net::Version, String)>) {
+    pub fn answer(self: &Rc<Self>, found: Option<net::Release>) {
         match found {
             None => {
                 self.slide_to(t("Prüfung nicht möglich (offline?)", "Check not possible (offline?)"), opaque(look().muted));
@@ -316,9 +326,18 @@ impl Menu {
                     me.checking.set(false);
                 });
             }
-            Some((v, page)) if net::newer(v) => {
-                *self.page.borrow_mut() = Some(page);
-                self.slide_to(tr!("LiquidFolder {} verfügbar", "DesktopBubbles {} available", net::date_version(v)), AMBER);
+            Some(rel) if net::newer(rel.version) => {
+                *self.page.borrow_mut() = Some(rel.page.clone());
+                let ver = net::date_version(rel.version);
+                app().begin_update(ver.clone(), rel.tag.clone(), rel.page.clone());
+                let text = if app().update_zip().is_some() {
+                    tr!("LiquidFolder {} heruntergeladen · zum Installieren klicken", "LiquidFolder {} downloaded · click to install", ver)
+                } else if app().update_busy() {
+                    tr!("LiquidFolder {} wird heruntergeladen …", "LiquidFolder {} is downloading …", ver)
+                } else {
+                    tr!("LiquidFolder {} verfügbar", "LiquidFolder {} available", ver)
+                };
+                self.slide_to(text, AMBER);
                 self.checking.set(false);
             }
             Some(_) => {
@@ -354,6 +373,11 @@ impl Menu {
     }
     fn pick(self: &Rc<Self>, row: Row, button: bool) {
         if row == Row::Head {
+            if app().update_zip().is_some() {
+                self.install.set(true);
+                self.over.set(true);
+                return;
+            }
             let page = self.page.borrow().clone();
             match page {
                 Some(p) if button => {
@@ -560,6 +584,9 @@ impl Tray {
             let _ = shell::open(&page);
         }
         let a = app();
+        if m.install.replace(false) {
+            a.install_update();
+        }
         match m.chosen.get() {
             Some(Row::Settings) => a.show_settings(),
             Some(Row::Repository) => {

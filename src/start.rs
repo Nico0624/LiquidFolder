@@ -103,6 +103,46 @@ impl Drop for Mutex {
 pub fn hash(data: &str) -> String {
     files::sha256(upper(data).as_bytes())[..16].to_uppercase()
 }
+/// Kleiner Helfer beim Selbst-Update: wartet, bis die alte exe frei ist, entpackt die neue aus dem Paket,
+/// tauscht sie aus (mit Rückfall auf die alte) und startet das Programm mit denselben Argumenten neu.
+fn apply_update(zip: &str, exe: &str, args: &[String]) -> bool {
+    let dir = directory(exe).unwrap_or(".").to_string();
+    let temp = combine(&dir, "DesktopBubbles.exe.new");
+    let old = combine(&dir, "DesktopBubbles.exe.old");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let _ = std::fs::remove_file(&old);
+        if std::fs::rename(exe, &old).is_ok() {
+            break;
+        }
+        if std::time::Instant::now() > deadline {
+            log::write("Update failed: old exe still in use");
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    let extracted = (|| -> bool {
+        let Ok(file) = std::fs::File::open(zip) else { return false };
+        let Ok(mut archive) = zip::ZipArchive::new(file) else { return false };
+        let Ok(mut entry) = archive.by_name("DesktopBubbles.exe") else { return false };
+        let Ok(mut out) = std::fs::File::create(&temp) else { return false };
+        std::io::copy(&mut entry, &mut out).is_ok()
+    })();
+    if extracted && std::fs::rename(&temp, exe).is_ok() {
+        let _ = std::fs::remove_file(&old);
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(args);
+        cmd.current_dir(&dir);
+        let ok = cmd.spawn().is_ok();
+        log::write(&format!("Update applied: {} (restart={ok})", exe));
+        ok
+    } else {
+        let _ = std::fs::remove_file(&temp);
+        let _ = std::fs::rename(&old, exe);
+        log::write("Update failed: package could not be extracted; old exe restored");
+        false
+    }
+}
 pub fn run(args: Vec<String>) -> i32 {
     std::panic::set_hook(Box::new(|p| log::write(&format!("FATAL {p}"))));
     run::start();
@@ -141,6 +181,12 @@ fn launch(args: &[String], code: &Rc<Cell<i32>>) -> Res<()> {
             std::process::exit(3);
         });
         code.set(if desktop::remember_icons(file).is_ok() { 0 } else { 3 });
+        return Ok(());
+    }
+    if let [a, zip, exe, rest @ ..] = args
+        && a == "--apply-update"
+    {
+        code.set(if apply_update(zip, exe, rest) { 0 } else { 1 });
         return Ok(());
     }
     let has = |name: &str| args.iter().any(|a| a == name);
