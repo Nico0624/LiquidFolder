@@ -1,6 +1,7 @@
 //! Shell: Verknüpfungen lesen und anlegen, Symbole, Namen, Starten, installierte Apps, Dateidialoge.
 use super::gfx::{Icon, Pixels};
 use super::run;
+use super::shellmenu;
 use crate::core::loc::t;
 use crate::core::targets;
 use crate::core::text::{combine, directory, ends_ic, extension, from_wide, fully_qualified, starts_ic, stem, upper, wide};
@@ -234,15 +235,10 @@ pub fn launch_async(target: &str, run_as_admin: bool) -> Res<()> {
     let link = if ends_ic(target, ".lnk") { target } else { plan.file.as_str() };
     let admin = run_as_admin && std::path::Path::new(&plan.file).is_absolute();
     if admin {
-        // Erhöhung wie im Windows-Menü „Als Administrator ausführen“: über die Verknüpfung, nicht über die exe.
-        let handle = execute_raw(link, None, None, Some("runas"), true)?;
-        let pid = handle.map(|h| unsafe { GetProcessId(h) });
-        if let Some(h) = handle {
-            unsafe { let _ = CloseHandle(h); }
-        }
-        let shown = pid.filter(|p| *p != 0).and_then(|p| wait_window(p, None, 15000).0);
-        log::write(&format!("Launch elevated: {} (from {}) front={:?}", link, target, shown));
-        return Ok(());
+        // Erhöhung über das echte Shell-Kontextmenü-Verb „runas“ (wie „Als Administrator ausführen“).
+        let ok = shellmenu::runas(link);
+        log::write(&format!("Launch elevated: {} (from {}) accepted={ok}", link, target));
+        return if ok { Ok(()) } else { Err(Fault::operation(t("Als Administrator starten wurde abgebrochen.", "Starting as administrator was cancelled."))) };
     }
     let handle = match execute_raw(&plan.file, plan.args.as_deref(), plan.dir.as_deref(), None, true) {
         Ok(h) => h,
@@ -262,33 +258,20 @@ pub fn launch_async(target: &str, run_as_admin: bool) -> Res<()> {
         unsafe { let _ = CloseHandle(h); }
     }
     log::write(&format!("Launch: {} (from {}) front={:?} exited={exited}", plan.file, target, shown));
-    // Kein Fenster und der Starter ist beendet: wie „Als Administrator ausführen“ über die Verknüpfung erneut versuchen.
+    // Kein Fenster und der Starter ist beendet: wie „Als Administrator ausführen“ über das echte Shell-Verb erneut versuchen.
     if shown.is_none() && exited {
-        match execute_raw(link, None, None, Some("runas"), true) {
-            Ok(h) => {
-                let pid = h.map(|h| unsafe { GetProcessId(h) });
-                if let Some(h) = h {
-                    unsafe { let _ = CloseHandle(h); }
-                }
-                if let Some(p) = pid.filter(|p| *p != 0) {
-                    wait_window(p, None, 15000);
-                }
-                log::write(&format!("Launch elevated: {}", link));
-                Ok(())
-            }
-            Err(e) => Err(e),
+        let ok = shellmenu::runas(link);
+        log::write(&format!("Launch elevated: {} accepted={ok}", link));
+        if ok {
+            Ok(())
+        } else {
+            Err(Fault::operation(t("Das Programm ließ sich nicht starten.", "The program could not be started.")))
         }
     } else {
         // Fenster gefunden, kam aber nicht nach vorn (z. B. Spiel im Vordergrund): erhöht erneut versuchen.
         if shown == Some(false) && std::path::Path::new(&plan.file).exists() {
-            if let Ok(Some(h)) = execute_raw(link, None, None, Some("runas"), true) {
-                let pid = unsafe { GetProcessId(h) };
-                unsafe { let _ = CloseHandle(h); }
-                if pid != 0 {
-                    wait_window(pid, None, 15000);
-                }
-                log::write(&format!("Launch elevated: {}", link));
-            }
+            let ok = shellmenu::runas(link);
+            log::write(&format!("Launch elevated: {} accepted={ok}", link));
         }
         Ok(())
     }

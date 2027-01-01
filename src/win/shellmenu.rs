@@ -49,6 +49,43 @@ pub fn handle(_h: HWND, message: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT>
     })
 }
 
+/// Führt das Shell-Verb „runas“ („Als Administrator ausführen“) für `path` aus – genau wie das echte Kontextmenü.
+/// Gibt `true` zurück, wenn die Shell den Befehl angenommen hat.
+pub fn runas(path: &str) -> bool {
+    unsafe {
+        let Ok(item): Result<IShellItem, _> = SHCreateItemFromParsingName(&HSTRING::from(path), None) else { return false };
+        let Ok(cm) = item.BindToHandler::<_, IContextMenu>(None, &BHID_SFUIObject) else { return false };
+        let Ok(menu) = CreatePopupMenu() else { return false };
+        if cm.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_EXPLORE | CMF_ITEMMENU | CMF_EXTENDEDVERBS).is_err() {
+            let _ = DestroyMenu(menu);
+            return false;
+        }
+        let mut found = None;
+        let mut buf = [0u8; 128];
+        for i in 0..0x7FFEu32 {
+            buf.fill(0);
+            if cm.GetCommandString(i as usize, GCS_VERBA, None, PSTR(buf.as_mut_ptr()), buf.len() as u32).is_ok() {
+                let len = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+                if &buf[..len] == b"runas" {
+                    found = Some(i);
+                    break;
+                }
+            }
+        }
+        let _ = DestroyMenu(menu);
+        let Some(offset) = found else { return false };
+        let info = CMINVOKECOMMANDINFOEX {
+            cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+            fMask: CMIC_MASK_UNICODE,
+            lpVerb: PCSTR(offset as *const u8),
+            lpVerbW: PCWSTR(offset as *const u16),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
+        cm.InvokeCommand(&info as *const CMINVOKECOMMANDINFOEX as *const CMINVOKECOMMANDINFO).is_ok()
+    }
+}
+
 /// Zeigt das echte Shell-Kontextmenü für `path` bei den Bildschirmkoordinaten `(x, y)`.
 /// Gibt das gewählte Verb zurück, damit der Aufrufer danach aktualisieren kann.
 pub fn show(hwnd: HWND, path: &str, x: i32, y: i32) -> Option<Choice> {
