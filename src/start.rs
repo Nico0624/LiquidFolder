@@ -252,6 +252,9 @@ fn launch(args: &[String], code: &Rc<Cell<i32>>) -> Res<()> {
     }
     listen(&title);
     *a.tray.borrow_mut() = Some(Tray::new());
+    if !smoke && !visual && !idle {
+        a.auto_update_check();
+    }
     if smoke {
         let failed = combine(&data, "smoke-failure.txt");
         let code = code.clone();

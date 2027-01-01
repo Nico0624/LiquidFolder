@@ -25,7 +25,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::System::Com::IDataObject;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-pub const VERSION: &str = "26.12.30";
+pub const VERSION: &str = "27.01.01";
 pub const REPOSITORY: &str = "https://github.com/Nico0624/LiquidFolder";
 const NONE: u32 = 0;
 const COPY: u32 = 1;
@@ -1188,6 +1188,39 @@ impl App {
     pub fn update_version(&self) -> String {
         self.update_version.borrow().clone()
     }
+    /// Prüft beim Start und danach alle sechs Stunden im Hintergrund auf eine neue Ausgabe.
+    pub fn auto_update_check(self: &Rc<Self>) {
+        if self.exiting.get() {
+            return;
+        }
+        let me = Rc::downgrade(self);
+        run::after(15000., move || {
+            let Some(me) = me.upgrade() else { return };
+            me.check_update_now();
+            me.auto_update_check();
+        });
+    }
+    fn check_update_now(self: &Rc<Self>) {
+        let _ = std::thread::Builder::new().name("Update".into()).stack_size(256 * 1024).spawn(|| {
+            let found = net::latest_full();
+            run::remote(move || {
+                let a = app();
+                if a.exiting.get() {
+                    return;
+                }
+                let Some(rel) = found.filter(|r| net::newer(r.version)) else { return };
+                if a.update_zip.borrow().is_some() || a.update_busy.get() {
+                    return;
+                }
+                let ver = net::date_version(rel.version);
+                log::write(&format!("Update available: {ver} ({})", rel.tag));
+                a.begin_update(ver.clone(), rel.tag.clone(), rel.page.clone());
+                if let Some(tray) = a.tray.borrow().as_ref() {
+                    tray.balloon(&tr!("LiquidFolder {} gefunden · wird heruntergeladen …", "LiquidFolder {} found · downloading …", ver));
+                }
+            });
+        });
+    }
     /// Lädt das Aktualisierungspaket samt Prüfsumme im Hintergrund und prüft es.
     pub fn begin_update(&self, version: String, tag: String, page: String) {
         *self.update_version.borrow_mut() = version.clone();
@@ -1217,6 +1250,9 @@ impl App {
                 if ok {
                     *a.update_zip.borrow_mut() = Some(zip);
                     log::write(&format!("Update downloaded and verified: {version}"));
+                    if let Some(tray) = a.tray.borrow().as_ref() {
+                        tray.balloon(&tr!("LiquidFolder {} heruntergeladen · Rechtsklick auf das Symbol zum Installieren", "LiquidFolder {} downloaded · right-click the tray icon to install", version));
+                    }
                 } else {
                     log::write(&format!("Update download failed: {version}"));
                     let _ = std::fs::remove_file(&zip);
