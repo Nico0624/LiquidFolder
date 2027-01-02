@@ -17,7 +17,7 @@
 
 ## 下载与运行
 
-- 在 **Releases** 下载 [LiquidFolder](https://github.com/Nico0624/LiquidFolder/releases/download/v27.01.01/LiquidFolder.zip)（免安装，解压后运行 `DesktopBubbles.exe`）
+- 在 **Releases** 下载 [LiquidFolder](https://github.com/Nico0624/LiquidFolder/releases/download/v27.01.02/LiquidFolder.zip)（免安装，解压后运行 `DesktopBubbles.exe`）
 - 数据保存在 exe 同目录的 `data\`（便携模式），不会动你的程序文件
 - 卸载前请先到「设置 → 启动与桌面 → 将快捷方式放回桌面」
 

@@ -25,7 +25,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::System::Com::IDataObject;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-pub const VERSION: &str = "27.01.01";
+pub const VERSION: &str = "27.01.02";
 pub const REPOSITORY: &str = "https://github.com/Nico0624/LiquidFolder";
 const NONE: u32 = 0;
 const COPY: u32 = 1;

@@ -152,7 +152,7 @@ pub struct Flyout {
     edge: Cell<(isize, u64)>,
     /// Der geöffnete Ordner wird an freier Glasfläche verschoben (im Hover-Modus ist die Miniatur nicht greifbar).
     edge_drag: Cell<bool>,
-    /// Ein Druck auf die Glasfläche zwischen den Symbolen wartet auf die Richtung: Blättern oder Verschieben.
+    /// Ein Druck auf die freie Glasfläche verschiebt den Ordner; Blättern bleibt Symbolen, Rad, Punkten und Pfeiltasten.
     move_arm: Cell<bool>,
     edge_dragging: Cell<bool>,
     edge_start: Cell<((i32, i32), (f64, f64))>,
@@ -909,6 +909,7 @@ impl Flyout {
     }
     fn begin_swipe(self: &Rc<Self>, x: f64) {
         run::cancel(self.hold.replace(0));
+        self.move_arm.set(false);
         self.glass_press.set(false);
         self.slide.set(Slide::Held { from: self.position(), x, way: 0. });
         self.pace.set(Pace { at: now(), x, speed: 0. });
@@ -1664,7 +1665,7 @@ impl Window for Flyout {
                     return Some(LRESULT(0));
                 }
                 if self.on_blank(x, y) {
-                    // Lücken zwischen den Symbolen: erst die Richtung abwarten, dann verschieben oder blättern.
+                    // Freie Glasfläche: nur verschieben. Geblättert wird über Symbole, Rad, Punkte und Pfeiltasten.
                     self.move_arm.set(true);
                     self.edge_start.set((sys::cursor(), self.anchor.at()));
                     self.glass_press.set(false);
@@ -1744,18 +1745,11 @@ impl Window for Flyout {
                     let cursor = sys::cursor();
                     let dx = (cursor.0 - from.0) as f64;
                     let dy = (cursor.1 - from.1) as f64;
-                    let pages = self.layout.get().pages;
-                    if pages > 1 && dx.abs() >= pages::SLOP && dx.abs() >= dy.abs() {
-                        // Mehrseitig und klar waagerecht: dem üblichen Wischen überlassen.
-                        self.move_arm.set(false);
-                        self.glass_press.set(true);
-                    } else if dx.abs() + dy.abs() >= 4. {
+                    if dx.abs() + dy.abs() >= 4. {
                         self.begin_edge_drag((from, origin));
                         self.move_edge(cursor);
-                        return Some(LRESULT(0));
-                    } else {
-                        return Some(LRESULT(0));
                     }
+                    return Some(LRESULT(0));
                 }
                 run::cancel(self.auto.replace(0));
                 track_leave(h);
